@@ -1,0 +1,156 @@
+
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+import sqlite3
+
+from flask import Flask, render_template, request, redirect, url_for
+
+app = Flask(__name__)
+
+DATABASE = Path(__file__).resolve().parent / "bastion.db"
+
+
+def get_database():
+    return app.config.get("DATABASE", str(DATABASE))
+
+
+def init_db():
+    with sqlite3.connect(get_database()) as connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                time TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                approval_status TEXT NOT NULL DEFAULT 'PENDING'
+            )
+        """)
+
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(audit_log)"
+            ).fetchall()
+        }
+
+        if "approval_status" not in columns:
+            connection.execute("""
+                ALTER TABLE audit_log
+                ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'PENDING'
+            """)
+
+
+# Initialize or migrate the database on startup.
+init_db()
+
+
+def check_action(action, resource):
+    if resource == "restricted_file":
+        return "DENY", "Access to restricted files is denied."
+
+    if action == "delete":
+        return "REQUIRES APPROVAL", "Deleting files needs human approval."
+
+    if action == "read" and resource == "public_file":
+        return "ALLOW", "Reading public files is permitted."
+
+    return "DENY", "No rule permits this action."
+
+
+@app.route("/approval/<int:log_id>/<decision>", methods=["POST"])
+def handle_approval(log_id, decision):
+    if decision not in {"approve", "reject"}:
+        return "Invalid approval decision.", 400
+
+    approval_status = (
+        "APPROVED" if decision == "approve" else "REJECTED"
+    )
+
+    with sqlite3.connect(get_database()) as connection:
+        cursor = connection.execute("""
+            UPDATE audit_log
+            SET approval_status = ?
+            WHERE id = ?
+              AND decision = 'REQUIRES APPROVAL'
+              AND approval_status = 'PENDING'
+        """, (approval_status, log_id))
+
+        if cursor.rowcount == 0:
+            return "Request not found or already processed.", 404
+
+    return redirect(url_for("home"))
+
+
+@app.route("/", methods=["GET", "POST"])
+def home():
+    if request.method == "POST":
+        action = request.form.get("action", "")
+        resource = request.form.get("resource", "")
+
+        allowed_actions = {"read", "delete", "write"}
+        allowed_resources = {"public_file", "restricted_file"}
+
+        if action not in allowed_actions or resource not in allowed_resources:
+            return "Invalid action or resource.", 400
+
+        decision, reason = check_action(action, resource)
+
+        current_time = datetime.now(
+            ZoneInfo("Asia/Kolkata")
+        ).strftime("%d-%m-%Y %I:%M:%S %p IST")
+
+        approval_status = (
+            "PENDING"
+            if decision == "REQUIRES APPROVAL"
+            else "NOT REQUIRED"
+        )
+
+        with sqlite3.connect(get_database()) as connection:
+            connection.execute("""
+                INSERT INTO audit_log
+                    (time, action, resource, decision, reason, approval_status)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                current_time,
+                action,
+                resource,
+                decision,
+                reason,
+                approval_status
+            ))
+
+        return redirect(url_for("home"))
+
+    decision_filter = request.args.get("decision_filter", "")
+
+    valid_filters = {"", "ALLOW", "DENY", "REQUIRES APPROVAL"}
+    if decision_filter not in valid_filters:
+        decision_filter = ""
+
+    with sqlite3.connect(get_database()) as connection:
+        connection.row_factory = sqlite3.Row
+
+        if decision_filter:
+            audit_log = connection.execute("""
+                SELECT * FROM audit_log
+                WHERE decision = ?
+                ORDER BY id DESC
+            """, (decision_filter,)).fetchall()
+        else:
+            audit_log = connection.execute("""
+                SELECT * FROM audit_log
+                ORDER BY id DESC
+            """).fetchall()
+
+    return render_template(
+        "index.html",
+        audit_log=audit_log,
+        decision_filter=decision_filter
+    )
+
+
+if __name__ == "__main__":
+    app.run(debug=True)

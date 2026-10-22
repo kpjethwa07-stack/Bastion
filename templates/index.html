@@ -1,0 +1,130 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bastion | Policy Enforcement</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header>
+        <h1>Bastion</h1>
+        <p>Security and Policy Enforcement Platform</p>
+    </header>
+
+    <main>
+        <section class="panel">
+            <h2>Test an Action</h2>
+            <p>Submit a simulated request to evaluate the security policy.</p>
+
+            <form method="POST" action="{{ url_for('home') }}" class="action-form">
+                <label for="action">Action</label>
+                <select name="action" id="action" required>
+                    <option value="read">Read</option>
+                    <option value="delete">Delete</option>
+                    <option value="write">Write</option>
+                </select>
+
+                <label for="resource">Resource</label>
+                <select name="resource" id="resource" required>
+                    <option value="public_file">Public file</option>
+                    <option value="restricted_file">Restricted file</option>
+                </select>
+
+                <button type="submit">Check Action</button>
+            </form>
+        </section>
+
+        <section class="panel">
+            <h2>Audit Log</h2>
+            <p>Review past requests, policy decisions, and approval statuses.</p>
+
+            <form method="GET" action="{{ url_for('home') }}" class="filter-form">
+                <label for="decision_filter">Filter by decision</label>
+                <select name="decision_filter" id="decision_filter">
+                    <option value="" {% if not decision_filter %}selected{% endif %}>
+                        All decisions
+                    </option>
+                    <option value="ALLOW" {% if decision_filter == "ALLOW" %}selected{% endif %}>
+                        Allow
+                    </option>
+                    <option value="DENY" {% if decision_filter == "DENY" %}selected{% endif %}>
+                        Deny
+                    </option>
+                    <option value="REQUIRES APPROVAL" {% if decision_filter == "REQUIRES APPROVAL" %}selected{% endif %}>
+                        Requires approval
+                    </option>
+                </select>
+                <button type="submit">Apply Filter</button>
+            </form>
+
+            {% if audit_log %}
+            <div class="table-wrapper">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Time</th>
+                            <th>Action</th>
+                            <th>Resource</th>
+                            <th>Decision</th>
+                            <th>Reason</th>
+                            <th>Approval Status</th>
+                            <th>Manage</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for entry in audit_log %}
+                        <tr>
+                            <td>{{ entry.time }}</td>
+                            <td>{{ entry.action }}</td>
+                            <td>{{ entry.resource }}</td>
+                            <td>
+                                <span class="decision-badge {{ entry.decision|lower|replace(' ', '-') }}">
+                                    {{ entry.decision }}
+                                </span>
+                            </td>
+                            <td>{{ entry.reason }}</td>
+                            <td>
+                                <span class="status-badge {{ entry.approval_status|lower|replace(' ', '-') }}">
+                                    {{ entry.approval_status }}
+                                </span>
+                            </td>
+                            <td>
+                                {% if entry.decision == "REQUIRES APPROVAL"
+                                      and entry.approval_status == "PENDING" %}
+                                <div class="manage-actions">
+                                    <form method="POST"
+                                          action="{{ url_for('handle_approval', log_id=entry.id, decision='approve') }}">
+                                        <button class="approve-button" type="submit">
+                                            Approve
+                                        </button>
+                                    </form>
+                                    <form method="POST"
+                                          action="{{ url_for('handle_approval', log_id=entry.id, decision='reject') }}">
+                                        <button class="reject-button" type="submit">
+                                            Reject
+                                        </button>
+                                    </form>
+                                </div>
+                                {% else %}
+                                <span class="muted">No action</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p class="empty-state">No actions recorded yet.</p>
+            {% endif %}
+        </section>
+    </main>
+
+    <footer>
+        <p>Bastion — CS50x Final Project</p>
+        <p>Demonstration of policy evaluation, approval handling, and audit logging.</p>
+    </footer>
+</body>
+</html>
