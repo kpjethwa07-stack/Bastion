@@ -6,6 +6,7 @@ import sqlite3
 
 from flask import Flask, render_template, request, redirect, url_for
 
+
 app = Flask(__name__)
 
 DATABASE = Path(__file__).resolve().parent / "bastion.db"
@@ -24,8 +25,7 @@ def init_db():
                 action TEXT NOT NULL,
                 resource TEXT NOT NULL,
                 decision TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                approval_status TEXT NOT NULL DEFAULT 'PENDING'
+                reason TEXT NOT NULL
             )
         """)
 
@@ -39,7 +39,13 @@ def init_db():
         if "approval_status" not in columns:
             connection.execute("""
                 ALTER TABLE audit_log
-                ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'PENDING'
+                ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'NOT REQUIRED'
+            """)
+
+            connection.execute("""
+                UPDATE audit_log
+                SET approval_status = 'PENDING'
+                WHERE decision = 'REQUIRES APPROVAL'
             """)
 
 

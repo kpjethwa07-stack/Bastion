@@ -5,7 +5,7 @@ import tempfile
 
 import pytest
 
-from app import app, check_action
+from app import app, check_action, init_db
 
 
 @pytest.fixture
@@ -210,3 +210,77 @@ def test_invalid_approval_decision_is_rejected(test_db):
         response = client.post("/approval/1/unknown")
 
     assert response.status_code == 400
+
+
+def test_old_database_migration_sets_existing_records_to_not_required(test_db):
+    with sqlite3.connect(test_db) as connection:
+        connection.execute("DROP TABLE audit_log")
+
+        connection.execute("""
+            CREATE TABLE audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                time TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                reason TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            INSERT INTO audit_log
+                (time, action, resource, decision, reason)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            "17-12-2026 10:00:00 AM IST",
+            "read",
+            "public_file",
+            "ALLOW",
+            "Reading public files is permitted."
+        ))
+
+    init_db()
+
+    with sqlite3.connect(test_db) as connection:
+        status = connection.execute(
+            "SELECT approval_status FROM audit_log WHERE id = 1"
+        ).fetchone()[0]
+
+    assert status == "NOT REQUIRED"
+
+
+def test_old_database_migration_sets_approval_requests_to_pending(test_db):
+    with sqlite3.connect(test_db) as connection:
+        connection.execute("DROP TABLE audit_log")
+
+        connection.execute("""
+            CREATE TABLE audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                time TEXT NOT NULL,
+                action TEXT NOT NULL,
+                resource TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                reason TEXT NOT NULL
+            )
+        """)
+
+        connection.execute("""
+            INSERT INTO audit_log
+                (time, action, resource, decision, reason)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            "17-12-2026 10:00:00 AM IST",
+            "delete",
+            "public_file",
+            "REQUIRES APPROVAL",
+            "Deleting files needs human approval."
+        ))
+
+    init_db()
+
+    with sqlite3.connect(test_db) as connection:
+        status = connection.execute(
+            "SELECT approval_status FROM audit_log WHERE id = 1"
+        ).fetchone()[0]
+
+    assert status == "PENDING"
