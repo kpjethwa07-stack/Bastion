@@ -5,19 +5,13 @@ import tempfile
 
 import pytest
 
-from app import app, check_action, init_db
+from app import create_app, check_action
 
 
 @pytest.fixture
 def test_db():
     db_file = tempfile.NamedTemporaryFile(delete=False)
     db_file.close()
-
-    original_database = app.config.get("DATABASE")
-    original_testing = app.config.get("TESTING", False)
-
-    app.config["DATABASE"] = db_file.name
-    app.config["TESTING"] = True
 
     with sqlite3.connect(db_file.name) as connection:
         connection.execute("""
@@ -34,13 +28,22 @@ def test_db():
 
     yield db_file.name
 
-    if original_database is None:
-        app.config.pop("DATABASE", None)
-    else:
-        app.config["DATABASE"] = original_database
+    if os.path.exists(db_file.name):
+        os.unlink(db_file.name)
 
-    app.config["TESTING"] = original_testing
-    os.unlink(db_file.name)
+
+@pytest.fixture
+def app(test_db):
+    application = create_app({
+        "TESTING": True,
+        "DATABASE": test_db
+    })
+    return application
+
+
+@pytest.fixture
+def client(app):
+    return app.test_client()
 
 
 def create_pending_request(db_file):
@@ -60,48 +63,45 @@ def create_pending_request(db_file):
         return cursor.lastrowid
 
 
-def test_public_file_read_is_allowed(test_db):
+def test_public_file_read_is_allowed():
     decision, _ = check_action("read", "public_file")
     assert decision == "ALLOW"
 
 
-def test_delete_requires_approval(test_db):
+def test_delete_requires_approval():
     decision, _ = check_action("delete", "public_file")
     assert decision == "REQUIRES APPROVAL"
 
 
-def test_restricted_file_is_denied(test_db):
+def test_restricted_file_is_denied():
     decision, _ = check_action("read", "restricted_file")
     assert decision == "DENY"
 
 
-def test_write_public_file_is_denied(test_db):
+def test_write_public_file_is_denied():
     decision, _ = check_action("write", "public_file")
     assert decision == "DENY"
 
 
-def test_home_page_loads(test_db):
-    with app.test_client() as client:
-        response = client.get("/")
-        assert response.status_code == 200
+def test_home_page_loads(client):
+    response = client.get("/")
+    assert response.status_code == 200
 
 
-def test_form_submission_creates_audit_log(test_db):
-    with app.test_client() as client:
-        response = client.post(
-            "/",
-            data={"action": "read", "resource": "public_file"},
-            follow_redirects=True
-        )
-        assert response.status_code == 200
+def test_form_submission_creates_audit_log(client):
+    response = client.post(
+        "/",
+        data={"action": "read", "resource": "public_file"},
+        follow_redirects=True
+    )
+    assert response.status_code == 200
 
 
-def test_audit_log_saves_submission(test_db):
-    with app.test_client() as client:
-        client.post(
-            "/",
-            data={"action": "read", "resource": "public_file"}
-        )
+def test_audit_log_saves_submission(client, test_db):
+    client.post(
+        "/",
+        data={"action": "read", "resource": "public_file"}
+    )
 
     with sqlite3.connect(test_db) as connection:
         row = connection.execute("""
@@ -112,39 +112,35 @@ def test_audit_log_saves_submission(test_db):
     assert row == ("read", "public_file", "ALLOW", "NOT REQUIRED")
 
 
-def test_invalid_action_is_rejected(test_db):
-    with app.test_client() as client:
-        response = client.post(
-            "/",
-            data={"action": "hack", "resource": "public_file"}
-        )
+def test_invalid_action_is_rejected(client):
+    response = client.post(
+        "/",
+        data={"action": "hack", "resource": "public_file"}
+    )
     assert response.status_code == 400
 
 
-def test_invalid_resource_is_rejected(test_db):
-    with app.test_client() as client:
-        response = client.post(
-            "/",
-            data={"action": "read", "resource": "secret_database"}
-        )
+def test_invalid_resource_is_rejected(client):
+    response = client.post(
+        "/",
+        data={"action": "read", "resource": "secret_database"}
+    )
     assert response.status_code == 400
 
 
-def test_sql_injection_input_is_rejected(test_db):
-    with app.test_client() as client:
-        response = client.post(
-            "/",
-            data={"action": "read", "resource": "' OR 1=1 --"}
-        )
+def test_sql_injection_input_is_rejected(client):
+    response = client.post(
+        "/",
+        data={"action": "read", "resource": "' OR 1=1 --"}
+    )
     assert response.status_code == 400
 
 
-def test_delete_approval_is_logged(test_db):
-    with app.test_client() as client:
-        client.post(
-            "/",
-            data={"action": "delete", "resource": "public_file"}
-        )
+def test_delete_approval_is_logged(client, test_db):
+    client.post(
+        "/",
+        data={"action": "delete", "resource": "public_file"}
+    )
 
     with sqlite3.connect(test_db) as connection:
         row = connection.execute("""
@@ -160,11 +156,10 @@ def test_delete_approval_is_logged(test_db):
     )
 
 
-def test_approve_pending_request(test_db):
+def test_approve_pending_request(client, test_db):
     log_id = create_pending_request(test_db)
 
-    with app.test_client() as client:
-        response = client.post(f"/approval/{log_id}/approve")
+    response = client.post(f"/approval/{log_id}/approve")
 
     assert response.status_code == 302
 
@@ -177,11 +172,10 @@ def test_approve_pending_request(test_db):
     assert status == "APPROVED"
 
 
-def test_reject_pending_request(test_db):
+def test_reject_pending_request(client, test_db):
     log_id = create_pending_request(test_db)
 
-    with app.test_client() as client:
-        response = client.post(f"/approval/{log_id}/reject")
+    response = client.post(f"/approval/{log_id}/reject")
 
     assert response.status_code == 302
 
@@ -194,28 +188,25 @@ def test_reject_pending_request(test_db):
     assert status == "REJECTED"
 
 
-def test_request_cannot_be_approved_twice(test_db):
+def test_request_cannot_be_approved_twice(client, test_db):
     log_id = create_pending_request(test_db)
 
-    with app.test_client() as client:
-        first = client.post(f"/approval/{log_id}/approve")
-        second = client.post(f"/approval/{log_id}/approve")
+    first = client.post(f"/approval/{log_id}/approve")
+    second = client.post(f"/approval/{log_id}/approve")
 
     assert first.status_code == 302
     assert second.status_code == 404
 
 
-def test_invalid_approval_decision_is_rejected(test_db):
-    with app.test_client() as client:
-        response = client.post("/approval/1/unknown")
-
+def test_invalid_approval_decision_is_rejected(client):
+    response = client.post("/approval/1/unknown")
     assert response.status_code == 400
 
 
-def test_old_database_migration_sets_existing_records_to_not_required(test_db):
-    with sqlite3.connect(test_db) as connection:
-        connection.execute("DROP TABLE audit_log")
+def test_old_database_migration_sets_existing_records_to_not_required(tmp_path):
+    database = str(tmp_path / "old_allow.db")
 
+    with sqlite3.connect(database) as connection:
         connection.execute("""
             CREATE TABLE audit_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -239,9 +230,9 @@ def test_old_database_migration_sets_existing_records_to_not_required(test_db):
             "Reading public files is permitted."
         ))
 
-    init_db()
+    create_app({"TESTING": True, "DATABASE": database})
 
-    with sqlite3.connect(test_db) as connection:
+    with sqlite3.connect(database) as connection:
         status = connection.execute(
             "SELECT approval_status FROM audit_log WHERE id = 1"
         ).fetchone()[0]
@@ -249,10 +240,10 @@ def test_old_database_migration_sets_existing_records_to_not_required(test_db):
     assert status == "NOT REQUIRED"
 
 
-def test_old_database_migration_sets_approval_requests_to_pending(test_db):
-    with sqlite3.connect(test_db) as connection:
-        connection.execute("DROP TABLE audit_log")
+def test_old_database_migration_sets_approval_requests_to_pending(tmp_path):
+    database = str(tmp_path / "old_approval.db")
 
+    with sqlite3.connect(database) as connection:
         connection.execute("""
             CREATE TABLE audit_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,11 +267,19 @@ def test_old_database_migration_sets_approval_requests_to_pending(test_db):
             "Deleting files needs human approval."
         ))
 
-    init_db()
+    create_app({"TESTING": True, "DATABASE": database})
 
-    with sqlite3.connect(test_db) as connection:
+    with sqlite3.connect(database) as connection:
         status = connection.execute(
             "SELECT approval_status FROM audit_log WHERE id = 1"
         ).fetchone()[0]
 
     assert status == "PENDING"
+def test_debug_is_disabled_by_default(tmp_path):
+    database = tmp_path / "debug_test.db"
+
+    application = create_app({
+        "DATABASE": str(database)
+    })
+
+    assert application.config["DEBUG"] is False
