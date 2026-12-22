@@ -1,5 +1,5 @@
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import sqlite3
@@ -21,8 +21,14 @@ def get_database():
     return current_app.config["DATABASE"]
 
 
+def get_connection(database):
+    connection = sqlite3.connect(database)
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
 def init_db(database):
-    with sqlite3.connect(database) as connection:
+    with get_connection(database) as connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS audit_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,6 +59,73 @@ def init_db(database):
                 SET approval_status = 'PENDING'
                 WHERE decision = 'REQUIRES APPROVAL'
             """)
+
+            columns.add("approval_status")
+
+        new_columns = {
+            "created_at": "TEXT",
+            "expires_at": "TEXT",
+            "claimed_at": "TEXT",
+            "completed_at": "TEXT"
+        }
+
+        for column_name, column_type in new_columns.items():
+            if column_name not in columns:
+                connection.execute(
+                    f"ALTER TABLE audit_log "
+                    f"ADD COLUMN {column_name} {column_type}"
+                )
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS approval_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id INTEGER NOT NULL,
+                previous_status TEXT,
+                new_status TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (request_id)
+                    REFERENCES audit_log(id)
+                    ON DELETE RESTRICT
+            )
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS
+            idx_approval_events_request_id
+            ON approval_events(request_id)
+        """)
+
+
+def record_approval_event(
+    connection,
+    request_id,
+    previous_status,
+    new_status,
+    event_type,
+    actor
+):
+    event_time = datetime.now(timezone.utc).isoformat()
+
+    connection.execute("""
+        INSERT INTO approval_events (
+            request_id,
+            previous_status,
+            new_status,
+            event_type,
+            actor,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (
+        request_id,
+        previous_status,
+        new_status,
+        event_type,
+        actor,
+        event_time
+    ))
 
 
 def check_action(action, resource):
@@ -87,21 +160,58 @@ def create_app(test_config=None):
         if decision not in {"approve", "reject"}:
             return "Invalid approval decision.", 400
 
-        approval_status = (
+        new_status = (
             "APPROVED" if decision == "approve" else "REJECTED"
         )
 
-        with sqlite3.connect(get_database()) as connection:
-            cursor = connection.execute("""
-                UPDATE audit_log
-                SET approval_status = ?
-                WHERE id = ?
-                  AND decision = 'REQUIRES APPROVAL'
-                  AND approval_status = 'PENDING'
-            """, (approval_status, log_id))
+        event_type = (
+            "APPROVAL_GRANTED"
+            if decision == "approve"
+            else "APPROVAL_REJECTED"
+        )
 
-            if cursor.rowcount == 0:
-                return "Request not found or already processed.", 404
+        try:
+            with get_connection(get_database()) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+
+                cursor = connection.execute("""
+                    SELECT approval_status
+                    FROM audit_log
+                    WHERE id = ?
+                      AND decision = 'REQUIRES APPROVAL'
+                """, (log_id,))
+
+                request_record = cursor.fetchone()
+
+                if request_record is None:
+                    return "Request not found.", 404
+
+                previous_status = request_record[0]
+
+                if previous_status != "PENDING":
+                    return "Request not found or already processed.", 404
+
+                cursor = connection.execute("""
+                    UPDATE audit_log
+                    SET approval_status = ?
+                    WHERE id = ?
+                      AND approval_status = 'PENDING'
+                """, (new_status, log_id))
+
+                if cursor.rowcount != 1:
+                    return "Request not found or already processed.", 404
+
+                record_approval_event(
+                    connection,
+                    log_id,
+                    previous_status,
+                    new_status,
+                    event_type,
+                    "system"
+                )
+
+        except sqlite3.IntegrityError:
+            return "Unable to record approval event.", 500
 
         return redirect(url_for("home"))
 
@@ -129,10 +239,16 @@ def create_app(test_config=None):
                 else "NOT REQUIRED"
             )
 
-            with sqlite3.connect(get_database()) as connection:
+            with get_connection(get_database()) as connection:
                 connection.execute("""
-                    INSERT INTO audit_log
-                        (time, action, resource, decision, reason, approval_status)
+                    INSERT INTO audit_log (
+                        time,
+                        action,
+                        resource,
+                        decision,
+                        reason,
+                        approval_status
+                    )
                     VALUES (?, ?, ?, ?, ?, ?)
                 """, (
                     current_time,
@@ -147,23 +263,30 @@ def create_app(test_config=None):
 
         decision_filter = request.args.get("decision_filter", "")
 
-        valid_filters = {"", "ALLOW", "DENY", "REQUIRES APPROVAL"}
+        valid_filters = {
+            "",
+            "ALLOW",
+            "DENY",
+            "REQUIRES APPROVAL"
+        }
 
         if decision_filter not in valid_filters:
             decision_filter = ""
 
-        with sqlite3.connect(get_database()) as connection:
+        with get_connection(get_database()) as connection:
             connection.row_factory = sqlite3.Row
 
             if decision_filter:
                 audit_log = connection.execute("""
-                    SELECT * FROM audit_log
+                    SELECT *
+                    FROM audit_log
                     WHERE decision = ?
                     ORDER BY id DESC
                 """, (decision_filter,)).fetchall()
             else:
                 audit_log = connection.execute("""
-                    SELECT * FROM audit_log
+                    SELECT *
+                    FROM audit_log
                     ORDER BY id DESC
                 """).fetchall()
 

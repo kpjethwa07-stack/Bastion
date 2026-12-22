@@ -4,3 +4,4 @@ __pycache__/
 *.py[cod]
 .env
 bastion.db
+bastion_phase2_backup.db
